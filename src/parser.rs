@@ -309,7 +309,6 @@ impl Parser {
         let allowed_ends = vec![
             TokenType::SEMICOLON,
             TokenType::RBRACE,
-            TokenType::RPAREN,
         ];
 
         if self.peek_token.t == TokenType::EOF  && !allowed_ends.contains(&self.current_token.t) {

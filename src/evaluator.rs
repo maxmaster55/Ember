@@ -45,6 +45,12 @@ fn eval_infex_expression(left: Expression, operator: String, right: Expression) 
     match operator.as_str() {
         "+" => match (left, right) {
             (ObjectType::Number(l), ObjectType::Number(r)) => ObjectType::Number(l + r),
+            (ObjectType::Boolean(l), ObjectType::Boolean(r)) => ObjectType::Boolean(l || r),
+            (ObjectType::String(l), ObjectType::String(r)) => ObjectType::String(l + &r),
+            (ObjectType::String(l), ObjectType::Number(r)) => ObjectType::String(l + &r.to_string()),
+            (ObjectType::Number(l), ObjectType::String(r)) => ObjectType::String(l.to_string() + &r),
+            (ObjectType::Boolean(l), ObjectType::Number(r)) => ObjectType::Boolean(l || (r != 0)),
+            (ObjectType::Number(l), ObjectType::Boolean(r)) => ObjectType::Boolean((l != 0) || r),
             _ => panic!("Unsupported types for '+' operator"),
         },
         "-" => match (left, right) {
@@ -58,6 +64,34 @@ fn eval_infex_expression(left: Expression, operator: String, right: Expression) 
         "/" => match (left, right) {
             (ObjectType::Number(l), ObjectType::Number(r)) => ObjectType::Number(l / r),
             _ => panic!("Unsupported types for '/' operator"),
+        },
+        "==" => match (left, right) {
+            (ObjectType::Number(l), ObjectType::Number(r)) => ObjectType::Boolean(l == r),
+            (ObjectType::Boolean(l), ObjectType::Boolean(r)) => ObjectType::Boolean(l == r),
+            (ObjectType::String(l), ObjectType::String(r)) => ObjectType::Boolean(l == r),
+            (ObjectType::Null, ObjectType::Null) => ObjectType::Boolean(true),
+            (ObjectType::Boolean(l), ObjectType::Null) => ObjectType::Boolean(l == false),
+            (ObjectType::Null, ObjectType::Boolean(r)) => ObjectType::Boolean(false == r),
+            _ => panic!("Unsupported types for '==' operator"),
+        },
+        "!=" => match (left, right) {
+            (ObjectType::Number(l), ObjectType::Number(r)) => ObjectType::Boolean(l != r),
+            (ObjectType::Boolean(l), ObjectType::Boolean(r)) => ObjectType::Boolean(l != r),
+            (ObjectType::String(l), ObjectType::String(r)) => ObjectType::Boolean(l != r),
+            (ObjectType::Null, ObjectType::Null) => ObjectType::Boolean(false),
+            (ObjectType::Boolean(l), ObjectType::Null) => ObjectType::Boolean(l != false),
+            (ObjectType::Null, ObjectType::Boolean(r)) => ObjectType::Boolean(false != r),
+            _ => panic!("Unsupported types for '!=' operator"),
+        },
+        "<" => match (left, right) {
+            (ObjectType::Number(l), ObjectType::Number(r)) => ObjectType::Boolean(l < r),
+            (ObjectType::String(l), ObjectType::String(r)) => ObjectType::Boolean(l < r),
+            _ => panic!("Unsupported types for '<' operator"),
+        },
+        ">" => match (left, right) {
+            (ObjectType::Number(l), ObjectType::Number(r)) => ObjectType::Boolean(l > r),
+            (ObjectType::String(l), ObjectType::String(r)) => ObjectType::Boolean(l > r),
+            _ => panic!("Unsupported types for '>' operator"),
         },
         _ => panic!("Unknown operator"),
     }
