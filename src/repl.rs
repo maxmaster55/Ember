@@ -1,7 +1,5 @@
 use std::io::{Write, BufRead};
-
-use reedline::{DefaultPrompt, Reedline, Signal};
-
+use reedline::{DefaultPrompt, Prompt, Reedline, Signal};
 use crate::{evaluator, lexer::Lexer, object::Object, parser::Parser};
 
 pub fn start(reader: impl BufRead, writer: impl Write, is_file: bool) {
@@ -30,7 +28,7 @@ fn start_file_eval(reader: impl BufRead, mut writer: impl Write) {
 
 fn start_repl(mut writer: impl Write) {
     let mut rl = Reedline::create();
-    let prompt = DefaultPrompt::default();
+    let prompt = EmberPrompt;
 
     loop {
         match rl.read_line(&prompt) {
@@ -56,5 +54,33 @@ fn start_repl(mut writer: impl Write) {
                 break;
             }
         }
+    }
+}
+
+
+struct EmberPrompt;
+
+impl Prompt for EmberPrompt {
+    fn render_prompt_left(&self) -> std::borrow::Cow<str> {
+        return "=> ".into();
+    }
+    
+    fn render_prompt_right(&self) -> std::borrow::Cow<str> {
+        return "".into();
+    }
+    
+    fn render_prompt_indicator(&self, prompt_mode: reedline::PromptEditMode) -> std::borrow::Cow<str> {
+        return "".into();
+    }
+    
+    fn render_prompt_multiline_indicator(&self) -> std::borrow::Cow<str> {
+        return "...".into();
+    }
+    
+    fn render_prompt_history_search_indicator(
+        &self,
+        history_search: reedline::PromptHistorySearch,
+    ) -> std::borrow::Cow<str> {
+        return "".into();
     }
 }
