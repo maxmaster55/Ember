@@ -178,8 +178,6 @@ impl Parser {
             return Err(format!("Expected '}}', found {:?}", self.current_token));
         }
 
-        self.next_token(); // Skip the '}'
-
         // Construct the function statement
 
         let ex = Expression::FUNCTION {
@@ -271,7 +269,6 @@ impl Parser {
             if self.current_token.t != TokenType::RBRACE {
                 return Err("Expected '}' after 'else' block".to_string());
             }
-            self.next_token(); // Skip the '}'
 
             return Ok(Expression::IF {
                 condition: Box::new(cond),
@@ -307,6 +304,19 @@ impl Parser {
 
         if self.peek_token.t == TokenType::RPAREN {
             self.next_token();
+        }
+
+        let allowed_ends = vec![
+            TokenType::SEMICOLON,
+            TokenType::RBRACE,
+            TokenType::RPAREN,
+        ];
+
+        if self.peek_token.t == TokenType::EOF  && !allowed_ends.contains(&self.current_token.t) {
+            return Err(format!(
+                "Expected ';', found {:?}",
+                self.current_token.literal
+            ));
         }
 
         Ok(left)
