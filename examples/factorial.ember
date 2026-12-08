@@ -1,0 +1,9 @@
+fun fact(n) {
+    if n < 2 {
+        ret 1;
+    }
+    ret n * fact(n - 1);
+}
+
+fact(5);
+fact(10);

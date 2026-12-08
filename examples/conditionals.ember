@@ -1,0 +1,18 @@
+fun max(a, b) {
+    if a > b {
+        ret a;
+    } else {
+        ret b;
+    }
+}
+
+fun abs(n) {
+    if n < 0 {
+        ret -n;
+    }
+    ret n;
+}
+
+max(12, 42);
+abs(-17);
+!(5 == 6);
