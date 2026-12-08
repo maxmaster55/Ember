@@ -2,8 +2,31 @@ use crate::ast::{
     Expression, ExpressionStatement, LetStatement, Program, ReturnStatement, Statement,
 };
 use crate::lexer::Lexer;
-use crate::token::Token;
-use crate::token::TokenType;
+use crate::token::{Token, TokenType};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Precedence {
+    Lowest,
+    Equals,      // ==, !=
+    LessGreater, // <, >
+    Sum,         // +, -
+    Product,     // *, /
+    Prefix,      // -x, !x
+    Call,        // fn(x)
+}
+
+impl Precedence {
+    fn from_token(t: TokenType) -> Self {
+        match t {
+            TokenType::Eq | TokenType::Neq => Self::Equals,
+            TokenType::Lt | TokenType::Gt => Self::LessGreater,
+            TokenType::Plus | TokenType::Minus => Self::Sum,
+            TokenType::Star | TokenType::Slash => Self::Product,
+            TokenType::LParen => Self::Call,
+            _ => Self::Lowest,
+        }
+    }
+}
 
 pub struct Parser {
     lexer: Lexer,
@@ -15,405 +38,317 @@ impl Parser {
     pub fn new(mut lexer: Lexer) -> Self {
         let current_token = lexer.next_token();
         let peek_token = lexer.next_token();
-        return Self {
+        Self {
             lexer,
             current_token,
             peek_token,
-        };
+        }
     }
 
     fn next_token(&mut self) {
         self.current_token = std::mem::replace(&mut self.peek_token, self.lexer.next_token());
     }
 
-    pub fn parse_program(&mut self) -> Result<Program, String> {
-        let mut statements = vec![];
+    fn error_at(tok: &Token, msg: impl AsRef<str>) -> String {
+        format!("line {}:{}: {}", tok.line, tok.column, msg.as_ref())
+    }
 
-        while self.current_token.t != TokenType::EOF {
-            // Skip semicolons that appear between statements
-            if self.current_token.t == TokenType::SEMICOLON {
+    fn describe_token(tok: &Token) -> String {
+        match tok.t {
+            TokenType::Eof => "end of input".to_string(),
+            _ => format!("'{}'", tok.literal),
+        }
+    }
+
+    fn expect_peek(&mut self, expected: TokenType, expected_desc: &str) -> Result<(), String> {
+        if self.peek_token.t == expected {
+            self.next_token();
+            Ok(())
+        } else {
+            Err(Self::error_at(
+                &self.peek_token,
+                format!(
+                    "expected {expected_desc}, found {}",
+                    Self::describe_token(&self.peek_token)
+                ),
+            ))
+        }
+    }
+
+    pub fn parse_program(&mut self) -> Result<Program, String> {
+        let mut statements = Vec::new();
+
+        while self.current_token.t != TokenType::Eof {
+            if self.current_token.t == TokenType::Semicolon {
                 self.next_token();
                 continue;
             }
-
-            match self.parse_statement() {
-                Ok(stmt) => statements.push(stmt),
-                Err(err) => {
-                    eprintln!("Error parsing statement: {}", err);
-                    while self.current_token.t != TokenType::EOF {
-                        self.next_token(); // Skip to end
-                    }
-                }
-            }
+            let stmt = self.parse_statement()?;
+            statements.push(stmt);
+            self.next_token();
         }
 
         Ok(Program { statements })
     }
 
     fn parse_statement(&mut self) -> Result<Statement, String> {
-        let stmnt = match self.current_token.t {
-            TokenType::LET => self.parse_let_statement(),
-            TokenType::RETURN => self.parse_return_statement(),
-            _ => {
-                // Treat expressions as valid statements
-                let expr = self.parse_expression()?;
-                Ok(Statement::Expression(ExpressionStatement {
-                    expression: expr,
-                }))
-            }
-        };
+        match self.current_token.t {
+            TokenType::Let => self.parse_let_statement(),
+            TokenType::Return => self.parse_return_statement(),
+            _ => self.parse_expression_statement(),
+        }
+    }
 
-        if self.peek_token.t == TokenType::SEMICOLON {
+    fn parse_expression_statement(&mut self) -> Result<Statement, String> {
+        let expression = self.parse_expression(Precedence::Lowest)?;
+        if self.peek_token.t == TokenType::Semicolon {
             self.next_token();
         }
-
-        return stmnt;
+        Ok(Statement::Expression(ExpressionStatement { expression }))
     }
 
     fn parse_let_statement(&mut self) -> Result<Statement, String> {
-        // Move to the identifier
+        self.expect_peek(TokenType::Ident, "identifier")?;
+        let name = self.current_token.literal.clone();
+
+        self.expect_peek(TokenType::Assign, "'='")?;
         self.next_token();
 
-        // Expect identifier
-        let identifier = match &self.current_token.t {
-            TokenType::IDENT => self.current_token.literal.clone(),
-            _ => {
-                return Err(format!(
-                    "Expected identifier, found {:?}",
-                    self.current_token
-                ));
-            }
-        };
-
-        // Expect '='
-        self.next_token();
-        if self.current_token.t != TokenType::ASSIGN {
-            return Err(format!("Expected '=', found {:?}", self.current_token));
-        }
-
-        // Move to the start of the expression
-        self.next_token();
-
-        // Parse the expression on the right-hand side of the assignment
-        let value = self.parse_expression()?;
-
-        // Construct the let statement
-        Ok(Statement::Let(LetStatement {
-            name: identifier,
-            value,
-        }))
-    }
-
-    fn parse_function_expression(&mut self) -> Result<Expression, String> {
-        // skip the function token
-        self.next_token();
-
-        let name = match &self.current_token.t {
-            TokenType::IDENT => self.current_token.literal.clone(),
-            _ => {
-                return Err(format!(
-                    "Expected identifier, found {:?}",
-                    self.current_token
-                ));
-            }
-        };
-
-        self.next_token();
-
-        if self.current_token.t != TokenType::LPAREN {
-            return Err(format!("Expected '(', found {:?}", self.current_token));
-        }
-
-        self.next_token(); // Skip the '('
-
-        let mut parameters = vec![];
-
-        // parse parameters
-        while self.current_token.t != TokenType::RPAREN {
-            if self.current_token.t != TokenType::IDENT {
-                return Err(format!(
-                    "Expected identifier, found {:?}",
-                    self.current_token
-                ));
-            }
-            parameters.push(self.current_token.literal.clone());
+        let value = self.parse_expression(Precedence::Lowest)?;
+        if self.peek_token.t == TokenType::Semicolon {
             self.next_token();
-
-            if self.current_token.t == TokenType::COMMA {
-                self.next_token();
-            } else if self.current_token.t != TokenType::RPAREN {
-                return Err(format!(
-                    "Expected ',' or ')', found {:?}",
-                    self.current_token
-                ));
-            }
         }
 
-        if self.current_token.t != TokenType::RPAREN {
-            return Err(format!("Expected ')', found {:?}", self.current_token));
-        }
-
-        self.next_token(); // Skip the ')'
-
-        if self.current_token.t != TokenType::LBRACE {
-            return Err(format!("Expected '{{', found {:?}", self.current_token));
-        }
-
-        self.next_token(); // Skip the '{'
-
-        let mut body = vec![];
-
-        while self.current_token.t != TokenType::RBRACE {
-            // Skip semicolons that appear between statements
-            if self.current_token.t == TokenType::SEMICOLON {
-                self.next_token();
-                continue;
-            }
-            let stmnt = self.parse_statement()?;
-            body.push(stmnt);
-        }
-
-        // Check for the closing brace
-        if self.current_token.t != TokenType::RBRACE {
-            return Err(format!("Expected '}}', found {:?}", self.current_token));
-        }
-
-        // Construct the function statement
-
-        let ex = Expression::FUNCTION {
-            name,
-            parameters,
-            body: body,
-        };
-
-        return Ok(ex);
+        Ok(Statement::Let(LetStatement { name, value }))
     }
 
     fn parse_return_statement(&mut self) -> Result<Statement, String> {
-        self.next_token(); // Skip the "return" token
-
-        let value = self.parse_expression()?;
-
-        Ok(Statement::Return(ReturnStatement {
-            return_value: value,
-        }))
-    }
-
-    fn parse_condition(&mut self) -> Result<Expression, String> {
-        let condition = self.parse_expression()?;
-
-        let ret: Result<Expression, String> = match condition {
-            Expression::BOOLEAN(_) => Ok(condition),
-            Expression::PREFIX {
-                operator: _,
-                right: _,
-            } => Ok(condition),
-            Expression::INFEX { ref operator, .. }
-                if operator == "==" || operator == "!=" || operator == ">" || operator == "<" =>
-            {
-                Ok(condition)
-            }
-            _ => Err(format!(
-                "Invalid condition: {:?}. Expected a boolean expression or comparison.",
-                condition
-            )),
-        };
         self.next_token();
-        return ret;
-    }
-
-    fn parse_if_expression(&mut self) -> Result<Expression, String> {
-        self.next_token(); // Skip the "if" token
-
-        // Parse the condition
-        let cond = self.parse_condition()?;
-
-        if self.current_token.t != TokenType::LBRACE {
-            return Err("Expected '{' after an IF condition".to_string());
-        }
-        self.next_token(); // skip the '{'
-
-        let mut code = vec![];
-
-        while self.current_token.t != TokenType::RBRACE {
-            // Skip semicolons that appear between statements
-            if self.current_token.t == TokenType::SEMICOLON {
-                self.next_token();
-                continue;
-            }
-            let stmnt = self.parse_statement()?;
-            code.push(stmnt);
-        }
-
-        // Check for the closing brace
-        if self.current_token.t != TokenType::RBRACE {
-            return Err("Expected '}' after an IF condition".to_string());
-        }
-        self.next_token(); // Skip the '}'
-
-        // Check for optional else block
-        if self.current_token.t == TokenType::ELSE {
-            self.next_token(); // Skip the "else" token
-            if self.current_token.t != TokenType::LBRACE {
-                return Err("Expected '{' after 'else'".to_string());
-            }
-            self.next_token(); // Skip the '{'
-            let mut else_code = vec![];
-
-            while self.current_token.t != TokenType::RBRACE {
-                let stmnt = self.parse_statement()?;
-                else_code.push(stmnt);
-                self.next_token(); // Skip the ';'
-            }
-
-            if self.current_token.t != TokenType::RBRACE {
-                return Err("Expected '}' after 'else' block".to_string());
-            }
-
-            return Ok(Expression::IF {
-                condition: Box::new(cond),
-                consequence: code,
-                alternative: Some(else_code),
-            });
-        }
-
-        return Ok(Expression::IF {
-            condition: Box::new(cond),
-            consequence: code,
-            alternative: None,
-        });
-    }
-
-    fn is_operator(tok: &Token) -> bool {
-        return tok.t == TokenType::PLUS
-            || tok.t == TokenType::STAR
-            || tok.t == TokenType::MINUS
-            || tok.t == TokenType::SLASH
-            || tok.t == TokenType::GT
-            || tok.t == TokenType::LT
-            || tok.t == TokenType::EQ
-            || tok.t == TokenType::NEQ;
-    }
-
-    fn parse_expression(&mut self) -> Result<Expression, String> {
-        let mut left = self.parse_primary_expression()?;
-
-        while Parser::is_operator(&self.peek_token) {
-            left = self.parse_infix_expression(left)?;
-        }
-
-        if self.peek_token.t == TokenType::RPAREN {
+        let return_value = self.parse_expression(Precedence::Lowest)?;
+        if self.peek_token.t == TokenType::Semicolon {
             self.next_token();
         }
 
-        let allowed_ends = vec![
-            TokenType::SEMICOLON,
-            TokenType::RBRACE,
-        ];
+        Ok(Statement::Return(ReturnStatement { return_value }))
+    }
 
-        if self.peek_token.t == TokenType::EOF  && !allowed_ends.contains(&self.current_token.t) {
-            return Err(format!(
-                "Expected ';', found {:?}",
-                self.current_token.literal
+    fn parse_block(&mut self) -> Result<Vec<Statement>, String> {
+        // Caller guarantees current_token is '{'.
+        self.next_token();
+        let mut statements = Vec::new();
+
+        while self.current_token.t != TokenType::RBrace && self.current_token.t != TokenType::Eof {
+            if self.current_token.t == TokenType::Semicolon {
+                self.next_token();
+                continue;
+            }
+            let stmt = self.parse_statement()?;
+            statements.push(stmt);
+            self.next_token();
+        }
+
+        if self.current_token.t != TokenType::RBrace {
+            return Err(Self::error_at(
+                &self.current_token,
+                format!(
+                    "expected '}}', found {}",
+                    Self::describe_token(&self.current_token)
+                ),
             ));
+        }
+
+        Ok(statements)
+    }
+
+    fn parse_function_expression(&mut self) -> Result<Expression, String> {
+        self.expect_peek(TokenType::Ident, "function name")?;
+        let name = self.current_token.literal.clone();
+
+        self.expect_peek(TokenType::LParen, "'('")?;
+        let parameters = self.parse_function_parameters()?;
+
+        self.expect_peek(TokenType::LBrace, "'{'")?;
+        let body = self.parse_block()?;
+
+        Ok(Expression::Function {
+            name,
+            parameters,
+            body,
+        })
+    }
+
+    fn parse_function_parameters(&mut self) -> Result<Vec<String>, String> {
+        let mut parameters = Vec::new();
+
+        if self.peek_token.t == TokenType::RParen {
+            self.next_token();
+            return Ok(parameters);
+        }
+
+        self.expect_peek(TokenType::Ident, "parameter name")?;
+        parameters.push(self.current_token.literal.clone());
+
+        while self.peek_token.t == TokenType::Comma {
+            self.next_token();
+            self.expect_peek(TokenType::Ident, "parameter name")?;
+            parameters.push(self.current_token.literal.clone());
+        }
+
+        self.expect_peek(TokenType::RParen, "')'")?;
+        Ok(parameters)
+    }
+
+    fn parse_if_expression(&mut self) -> Result<Expression, String> {
+        self.next_token();
+        let condition = self.parse_expression(Precedence::Lowest)?;
+
+        self.expect_peek(TokenType::LBrace, "'{' after if condition")?;
+        let consequence = self.parse_block()?;
+
+        let alternative = if self.peek_token.t == TokenType::Else {
+            self.next_token();
+            self.expect_peek(TokenType::LBrace, "'{' after 'else'")?;
+            Some(self.parse_block()?)
+        } else {
+            None
+        };
+
+        Ok(Expression::If {
+            condition: Box::new(condition),
+            consequence,
+            alternative,
+        })
+    }
+
+    fn parse_expression(&mut self, precedence: Precedence) -> Result<Expression, String> {
+        let mut left = self.parse_primary_expression()?;
+
+        while self.peek_token.t != TokenType::Semicolon
+            && precedence < Precedence::from_token(self.peek_token.t)
+        {
+            match self.peek_token.t {
+                TokenType::Plus
+                | TokenType::Minus
+                | TokenType::Star
+                | TokenType::Slash
+                | TokenType::Gt
+                | TokenType::Lt
+                | TokenType::Eq
+                | TokenType::Neq => {
+                    self.next_token();
+                    left = self.parse_infix_expression(left)?;
+                }
+                TokenType::LParen => {
+                    self.next_token();
+                    left = self.parse_call_expression(left)?;
+                }
+                _ => break,
+            }
         }
 
         Ok(left)
     }
 
     fn parse_infix_expression(&mut self, left: Expression) -> Result<Expression, String> {
-        self.next_token();
-        // Check if the next is a )
-
         let operator = self.current_token.literal.clone();
-
+        let precedence = Precedence::from_token(self.current_token.t);
         self.next_token();
+        let right = self.parse_expression(precedence)?;
 
-        let right = self
-            .parse_expression()
-            .map_err(|err| format!("Error parsing right-hand side of infix expression: {}", err))?;
-
-        Ok(Expression::INFEX {
+        Ok(Expression::Infix {
             left: Box::new(left),
             operator,
             right: Box::new(right),
         })
     }
 
+    fn parse_call_expression(&mut self, function: Expression) -> Result<Expression, String> {
+        let arguments = self.parse_call_arguments()?;
+        Ok(Expression::Call {
+            function: Box::new(function),
+            arguments,
+        })
+    }
+
+    fn parse_call_arguments(&mut self) -> Result<Vec<Expression>, String> {
+        let mut args = Vec::new();
+
+        if self.peek_token.t == TokenType::RParen {
+            self.next_token();
+            return Ok(args);
+        }
+
+        self.next_token();
+        args.push(self.parse_expression(Precedence::Lowest)?);
+
+        while self.peek_token.t == TokenType::Comma {
+            self.next_token();
+            self.next_token();
+            args.push(self.parse_expression(Precedence::Lowest)?);
+        }
+
+        self.expect_peek(TokenType::RParen, "')'")?;
+        Ok(args)
+    }
+
     fn parse_primary_expression(&mut self) -> Result<Expression, String> {
         match self.current_token.t {
-            TokenType::IF => self.parse_if_expression(),
-            TokenType::FUNCTION => self.parse_function_expression(),
-            TokenType::INT => self.parse_integer_literal(),
-            TokenType::TRUE | TokenType::FALSE => self.parse_boolean_literal(),
-            TokenType::BANG | TokenType::MINUS => self.parse_prefix_expression(),
-            TokenType::LPAREN => self.parse_grouped_expression(),
-            TokenType::IDENT => self.parse_identifier_expression(),
-            _ => Err(format!(
-                "Unexpected token {:?} in primary expression",
-                self.current_token
+            TokenType::If => self.parse_if_expression(),
+            TokenType::Function => self.parse_function_expression(),
+            TokenType::Int => self.parse_integer_literal(),
+            TokenType::True | TokenType::False => self.parse_boolean_literal(),
+            TokenType::Bang | TokenType::Minus => self.parse_prefix_expression(),
+            TokenType::LParen => self.parse_grouped_expression(),
+            TokenType::Ident => Ok(Expression::Ident(self.current_token.literal.clone())),
+            TokenType::Illegal => Err(Self::error_at(
+                &self.current_token,
+                format!("illegal character '{}'", self.current_token.literal),
+            )),
+            _ => Err(Self::error_at(
+                &self.current_token,
+                format!(
+                    "unexpected {} in expression",
+                    Self::describe_token(&self.current_token)
+                ),
             )),
         }
     }
 
     fn parse_grouped_expression(&mut self) -> Result<Expression, String> {
-        self.next_token(); // Skip '('
-
-        let expr = self.parse_expression()?; // Parse full expression like 5 + 5
-
-        // Now advance once to move to the next token, which should be ')'
         self.next_token();
-
+        let expr = self.parse_expression(Precedence::Lowest)?;
+        self.expect_peek(TokenType::RParen, "')'")?;
         Ok(expr)
     }
 
     fn parse_integer_literal(&mut self) -> Result<Expression, String> {
-        let value = self
-            .current_token
-            .literal
-            .parse()
-            .map_err(|_| format!("Invalid integer literal: {}", self.current_token.literal))?;
+        let value = self.current_token.literal.parse::<i64>().map_err(|_| {
+            Self::error_at(
+                &self.current_token,
+                format!("invalid integer literal '{}'", self.current_token.literal),
+            )
+        })?;
 
-        Ok(Expression::INT(value))
+        Ok(Expression::Int(value))
     }
 
     fn parse_boolean_literal(&mut self) -> Result<Expression, String> {
         match self.current_token.t {
-            TokenType::TRUE => Ok(Expression::BOOLEAN(true)),
-            TokenType::FALSE => Ok(Expression::BOOLEAN(false)),
-            _ => Err(format!(
-                "Unexpected token {:?} in boolean literal",
-                self.current_token
+            TokenType::True => Ok(Expression::Boolean(true)),
+            TokenType::False => Ok(Expression::Boolean(false)),
+            _ => Err(Self::error_at(
+                &self.current_token,
+                "expected boolean literal",
             )),
-        }
-    }
-
-    fn parse_identifier_expression(&mut self) -> Result<Expression, String> {
-        if self.peek_token.t == TokenType::SEMICOLON {
-            return Ok(Expression::IDENT(self.current_token.literal.clone()));
-        } else if Parser::is_operator(&self.peek_token) {
-            return self
-                .parse_infix_expression(Expression::IDENT(self.current_token.literal.clone()));
-        } else {
-            return Err(format!(
-                "Unexpected token {:?} in identifier expression",
-                self.current_token
-            ));
         }
     }
 
     fn parse_prefix_expression(&mut self) -> Result<Expression, String> {
         let operator = self.current_token.literal.clone();
+        self.next_token();
+        let right = self.parse_expression(Precedence::Prefix)?;
 
-        self.next_token(); // Move to the right-hand side
-        let right = self.parse_primary_expression().map_err(|err| {
-            format!(
-                "Error parsing right-hand side of prefix expression: {}",
-                err
-            )
-        })?;
-
-        Ok(Expression::PREFIX {
+        Ok(Expression::Prefix {
             operator,
             right: Box::new(right),
         })
@@ -424,200 +359,238 @@ impl Parser {
 mod tests {
     use super::*;
 
-    fn setup_parser(input: String) -> Parser {
-        let lexer = Lexer::new(input);
+    fn setup_parser(input: &str) -> Parser {
+        let lexer = Lexer::new(input.to_string());
         Parser::new(lexer)
     }
 
     #[test]
     fn test_parse_let_statement() {
-        let input = "let x = 5;".to_string();
-        let mut parser = setup_parser(input);
-
+        let mut parser = setup_parser("let x = 5;");
         let program = parser.parse_program().unwrap();
         assert_eq!(program.statements.len(), 1);
 
-        if let Statement::Let(let_stmt) = &program.statements[0] {
-            assert_eq!(let_stmt.name, "x");
-            if let Expression::INT(value) = let_stmt.value {
-                assert_eq!(value, 5);
-            } else {
-                panic!("Expected integer literal in let statement");
-            }
-        } else {
-            panic!("Expected let statement");
-        }
+        assert_eq!(
+            program.statements[0],
+            Statement::Let(LetStatement {
+                name: "x".to_string(),
+                value: Expression::Int(5),
+            })
+        );
     }
 
     #[test]
     fn test_parse_return_statement() {
-        let input = "ret 10;".to_string();
-        let mut parser = setup_parser(input);
-
+        let mut parser = setup_parser("ret 10;");
         let program = parser.parse_program().unwrap();
         assert_eq!(program.statements.len(), 1);
 
-        if let Statement::Return(return_stmt) = &program.statements[0] {
-            if let Expression::INT(value) = return_stmt.return_value {
-                assert_eq!(value, 10);
-            } else {
-                panic!("Expected integer literal in return statement");
-            }
-        } else {
-            panic!("Expected return statement");
-        }
+        assert_eq!(
+            program.statements[0],
+            Statement::Return(ReturnStatement {
+                return_value: Expression::Int(10),
+            })
+        );
     }
 
     #[test]
     fn test_parse_if_expression() {
-        let input = "if x < 10 { let y = 5; } else { ret 20; }".to_string();
-        let mut parser = setup_parser(input);
-
+        let mut parser = setup_parser("if x < 10 { let y = 5; } else { ret 20; }");
         let program = parser.parse_program().unwrap();
         assert_eq!(program.statements.len(), 1);
 
         if let Statement::Expression(expr_stmt) = &program.statements[0] {
-            if let Expression::IF {
+            if let Expression::If {
                 condition,
                 consequence,
                 alternative,
             } = &expr_stmt.expression
             {
-                if let Expression::INFEX { ref operator, .. } = **condition {
-                    assert_eq!(operator, "<");
-                } else {
-                    panic!("Expected infix expression in if condition");
-                }
-
+                assert!(matches!(
+                    condition.as_ref(),
+                    Expression::Infix { operator, .. } if operator == "<"
+                ));
                 assert_eq!(consequence.len(), 1);
-                if let Statement::Let(let_stmt) = &consequence[0] {
-                    assert_eq!(let_stmt.name, "y");
-                } else {
-                    panic!("Expected let statement in if consequence");
-                }
-
-                assert!(alternative.is_some());
-                let alternative = alternative.as_ref().unwrap();
-                assert_eq!(alternative.len(), 1);
-                if let Statement::Return(return_stmt) = &alternative[0] {
-                    if let Expression::INT(value) = return_stmt.return_value {
-                        assert_eq!(value, 20);
-                    } else {
-                        panic!("Expected integer literal in return statement");
-                    }
-                } else {
-                    panic!("Expected return statement in if alternative");
-                }
+                assert!(matches!(
+                    &consequence[0],
+                    Statement::Let(LetStatement { name, .. }) if name == "y"
+                ));
+                let alt = alternative.as_ref().expect("expected else branch");
+                assert_eq!(alt.len(), 1);
+                assert_eq!(
+                    alt[0],
+                    Statement::Return(ReturnStatement {
+                        return_value: Expression::Int(20),
+                    })
+                );
             } else {
-                panic!("Expected if expression");
+                panic!("expected if expression");
             }
         } else {
-            panic!("Expected expression statement");
+            panic!("expected expression statement");
         }
     }
 
     #[test]
-    fn test_parse_infix_expression() {
-        let input = "5 + 10 * 2;".to_string();
-        let mut parser = setup_parser(input);
-
+    fn test_parse_infix_precedence() {
+        // 5 + 10 * 2 => 5 + (10 * 2)
+        let mut parser = setup_parser("5 + 10 * 2;");
         let program = parser.parse_program().unwrap();
-        assert_eq!(program.statements.len(), 1);
+        assert_eq!(
+            program.statements[0],
+            Statement::Expression(ExpressionStatement {
+                expression: Expression::Infix {
+                    left: Box::new(Expression::Int(5)),
+                    operator: "+".to_string(),
+                    right: Box::new(Expression::Infix {
+                        left: Box::new(Expression::Int(10)),
+                        operator: "*".to_string(),
+                        right: Box::new(Expression::Int(2)),
+                    }),
+                },
+            })
+        );
 
-        if let Statement::Expression(expr_stmt) = &program.statements[0] {
-            if let Expression::INFEX { operator, .. } = &expr_stmt.expression {
-                assert_eq!(operator, "+");
-            } else {
-                panic!("Expected infix expression");
-            }
-        } else {
-            panic!("Expected expression statement");
-        }
+        // 2 * 3 + 4 => (2 * 3) + 4
+        let mut parser = setup_parser("2 * 3 + 4;");
+        let program = parser.parse_program().unwrap();
+        assert_eq!(
+            program.statements[0],
+            Statement::Expression(ExpressionStatement {
+                expression: Expression::Infix {
+                    left: Box::new(Expression::Infix {
+                        left: Box::new(Expression::Int(2)),
+                        operator: "*".to_string(),
+                        right: Box::new(Expression::Int(3)),
+                    }),
+                    operator: "+".to_string(),
+                    right: Box::new(Expression::Int(4)),
+                },
+            })
+        );
+
+        // 10 - 3 - 2 => (10 - 3) - 2 (left-associative)
+        let mut parser = setup_parser("10 - 3 - 2;");
+        let program = parser.parse_program().unwrap();
+        assert_eq!(
+            program.statements[0],
+            Statement::Expression(ExpressionStatement {
+                expression: Expression::Infix {
+                    left: Box::new(Expression::Infix {
+                        left: Box::new(Expression::Int(10)),
+                        operator: "-".to_string(),
+                        right: Box::new(Expression::Int(3)),
+                    }),
+                    operator: "-".to_string(),
+                    right: Box::new(Expression::Int(2)),
+                },
+            })
+        );
     }
 
     #[test]
     fn test_parse_boolean_literal() {
-        let input = "true;".to_string();
-        let mut parser = setup_parser(input);
-
+        let mut parser = setup_parser("true;");
         let program = parser.parse_program().unwrap();
-        assert_eq!(program.statements.len(), 1);
-
-        if let Statement::Expression(expr_stmt) = &program.statements[0] {
-            if let Expression::BOOLEAN(value) = &expr_stmt.expression {
-                assert_eq!(*value, true);
-            } else {
-                panic!("Expected boolean literal");
-            }
-        } else {
-            panic!("Expected expression statement");
-        }
+        assert_eq!(
+            program.statements[0],
+            Statement::Expression(ExpressionStatement {
+                expression: Expression::Boolean(true),
+            })
+        );
     }
 
     #[test]
     fn test_parse_grouped_expression() {
-        let input = "(5 + 5) * 2;".to_string();
-        let mut parser = setup_parser(input);
-
+        let mut parser = setup_parser("(5 + 5) * 2;");
         let program = parser.parse_program().unwrap();
-        assert_eq!(program.statements.len(), 1);
-
-        if let Statement::Expression(expr_stmt) = &program.statements[0] {
-            if let Expression::INFEX { operator, .. } = &expr_stmt.expression {
-                assert_eq!(operator, "*");
-            } else {
-                panic!("Expected infix expression");
-            }
-        } else {
-            panic!("Expected expression statement");
-        }
+        assert_eq!(
+            program.statements[0],
+            Statement::Expression(ExpressionStatement {
+                expression: Expression::Infix {
+                    left: Box::new(Expression::Infix {
+                        left: Box::new(Expression::Int(5)),
+                        operator: "+".to_string(),
+                        right: Box::new(Expression::Int(5)),
+                    }),
+                    operator: "*".to_string(),
+                    right: Box::new(Expression::Int(2)),
+                },
+            })
+        );
     }
 
-    // test function parser
     #[test]
     fn test_parse_function_expression() {
-        let input = "fun myFunc(x, y) { x + y; }".to_string();
-        let mut parser = setup_parser(input);
-
+        let mut parser = setup_parser("fun myFunc(x, y) { x + y; }");
         let program = parser.parse_program().unwrap();
         assert_eq!(program.statements.len(), 1);
 
         if let Statement::Expression(expr_stmt) = &program.statements[0] {
-            if let Expression::FUNCTION {
+            if let Expression::Function {
                 name,
                 parameters,
                 body,
             } = &expr_stmt.expression
             {
                 assert_eq!(name, "myFunc");
-                assert_eq!(parameters.len(), 2);
-                assert_eq!(parameters[0], "x");
-                assert_eq!(parameters[1], "y");
+                assert_eq!(parameters, &["x", "y"]);
                 assert_eq!(body.len(), 1);
             } else {
-                panic!("Expected function expression");
+                panic!("expected function expression");
             }
         } else {
-            panic!("Expected expression statement");
+            panic!("expected expression statement");
         }
     }
 
     #[test]
-    fn test_parse_identifier_expression() {
-        let input = "x + 5;".to_string();
-        let mut parser = setup_parser(input);
-
+    fn test_parse_call_expression() {
+        let mut parser = setup_parser("add(1, 2 * 3);");
         let program = parser.parse_program().unwrap();
         assert_eq!(program.statements.len(), 1);
 
         if let Statement::Expression(expr_stmt) = &program.statements[0] {
-            if let Expression::INFEX { operator, .. } = &expr_stmt.expression {
-                assert_eq!(operator, "+");
+            if let Expression::Call {
+                function,
+                arguments,
+            } = &expr_stmt.expression
+            {
+                assert_eq!(*function.as_ref(), Expression::Ident("add".to_string()));
+                assert_eq!(arguments.len(), 2);
             } else {
-                panic!("Expected infix expression");
+                panic!("expected call expression");
             }
         } else {
-            panic!("Expected expression statement");
+            panic!("expected expression statement");
         }
+    }
+
+    #[test]
+    fn test_parse_errors_include_location() {
+        let err = setup_parser("let = 5;").parse_program().unwrap_err();
+        assert!(err.contains("line 1:5"), "unexpected error: {err}");
+
+        let err = setup_parser("(5 + 5").parse_program().unwrap_err();
+        assert!(err.contains("expected ')'"), "unexpected error: {err}");
+
+        let err = setup_parser("if true { 1;").parse_program().unwrap_err();
+        assert!(err.contains("expected '}'"), "unexpected error: {err}");
+
+        let err = setup_parser("fun f(x { ret x; }")
+            .parse_program()
+            .unwrap_err();
+        assert!(err.contains("expected ')'"), "unexpected error: {err}");
+
+        let err = setup_parser("99999999999999999999999999;")
+            .parse_program()
+            .unwrap_err();
+        assert!(
+            err.contains("invalid integer literal"),
+            "unexpected error: {err}"
+        );
+
+        let err = setup_parser("let x = 1;\n@").parse_program().unwrap_err();
+        assert!(err.contains("line 2:1"), "unexpected error: {err}");
     }
 }

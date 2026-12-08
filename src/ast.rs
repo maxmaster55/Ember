@@ -1,61 +1,57 @@
-use std::vec;
-
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub statements: Vec<Statement>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Statement {
     Let(LetStatement),
     Return(ReturnStatement),
     Expression(ExpressionStatement),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetStatement {
     pub name: String,
     pub value: Expression,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReturnStatement {
     pub return_value: Expression,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpressionStatement {
     pub expression: Expression,
 }
 
-
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expression {
-    INT(i64),
-    INFEX {
+    Int(i64),
+    Infix {
         left: Box<Expression>,
         operator: String,
         right: Box<Expression>,
     },
-    IDENT(String),
-    BOOLEAN(bool),
-    PREFIX {
+    Ident(String),
+    Boolean(bool),
+    Prefix {
         operator: String,
         right: Box<Expression>,
     },
-    IF {
+    If {
         condition: Box<Expression>,
         consequence: Vec<Statement>,
-        alternative: Option<Vec<Statement>>
+        alternative: Option<Vec<Statement>>,
     },
-    FUNCTION {
+    Function {
         name: String,
         parameters: Vec<String>,
         body: Vec<Statement>,
     },
-    CALL {
+    Call {
         function: Box<Expression>,
         arguments: Vec<Expression>,
     },
 }
-
